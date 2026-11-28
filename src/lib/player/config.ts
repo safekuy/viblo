@@ -114,14 +114,32 @@ export const PLAYER_CONFIG: PlayerConfig = {
 
   // Generator output domain options (switch ON/OFF per domain on /gen).
   // Each output domain is paired with its own shortlink API endpoint:
-  //   twig.biz.id → twig_safe.php   |   lnkgo.biz.id → lnkgo_safe.php
+  //   twig.biz.id  → twig_safe.php   |   lnkgo.biz.id → lnkgo_safe.php
+  // Sub-CDN variants (cdn.*, cdn2.*) reuse the same paired API as their
+  // parent domain — they only change the displayed output host.
   outputDomains: [
     {
       domain: "https://twig.biz.id",
       api: "https://brightdailyhub.my.id/safe/twig_safe.php",
     },
     {
+      domain: "https://cdn.twig.biz.id",
+      api: "https://brightdailyhub.my.id/safe/twig_safe.php",
+    },
+    {
+      domain: "https://cdn2.twig.biz.id",
+      api: "https://brightdailyhub.my.id/safe/twig_safe.php",
+    },
+    {
       domain: "https://lnkgo.biz.id",
+      api: "https://brightdailyhub.my.id/safe/lnkgo_safe.php",
+    },
+    {
+      domain: "https://cdn.lnkgo.biz.id",
+      api: "https://brightdailyhub.my.id/safe/lnkgo_safe.php",
+    },
+    {
+      domain: "https://cdn2.lnkgo.biz.id",
       api: "https://brightdailyhub.my.id/safe/lnkgo_safe.php",
     },
   ],

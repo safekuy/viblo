@@ -82,8 +82,15 @@ type BulkGroup = {
 };
 
 // Same line format used by the single "Copy All" button.
-function rowToText(o: OutputRow): string {
-  if (o.copyValue) return o.copyValue;
+// When `linkOnly` is ON, only the bare link is emitted (no icon / label /
+// emoji / caption). OUT 3 promo rows already store the bare link+#code in
+// `shortlink`, so we use that and skip the emoji-prefixed `copyValue`.
+function rowToText(o: OutputRow, linkOnly = false): string {
+  if (o.copyValue) {
+    if (linkOnly) return o.shortlink || o.url;
+    return o.copyValue;
+  }
+  if (linkOnly) return o.shortlink || o.url;
   return `${o.icon}\n ${o.label}${o.shortlink || o.url}`;
 }
 
@@ -261,7 +268,9 @@ export default function GeneratePage() {
   const [toast, setToast] = useState<string | null>(null);
 
   // ---- Output domain switches (ON/OFF) + .mp4 extension option ----
-  // Defaults: every configured domain ON, output WITH .mp4 extension.
+  // Defaults: every MAIN domain ON (twig.biz.id, lnkgo.biz.id) and every
+  // sub-CDN variant (cdn.*, cdn2.*) OFF — preserves the previous default
+  // output behavior while exposing the new sub-cdn options in the panel.
   // Each domain carries its own paired shortlink API endpoint.
   const [domains, setDomains] = useState<
     { domain: string; api: string; enabled: boolean }[]
@@ -269,10 +278,16 @@ export default function GeneratePage() {
     cfg.outputDomains.map((d) => ({
       domain: d.domain,
       api: d.api,
-      enabled: true,
+      // Sub-CDN variants default OFF so existing users see the same
+      // default output as before this feature was added.
+      enabled: !/^https?:\/\/cdn2?\./i.test(d.domain),
     }))
   );
   const [useMp4, setUseMp4] = useState(true);
+  // ---- Link-only mode: when ON, every short output emits ONLY the bare
+  // link (no icon, no label, no emoji, no caption text) on copy / Copy All.
+  // Default OFF → keeps the original captioned output format intact.
+  const [linkOnly, setLinkOnly] = useState(false);
   const enabledDomains = domains.filter((d) => d.enabled);
 
   // ---- Output type switches (ON/OFF per output: OUT 1 / OUT 2 / OUT 3) ----
@@ -550,11 +565,20 @@ export default function GeneratePage() {
     showToast(ok ? `${label} copied!` : "Failed to copy");
   };
 
+  // Per-row copy value used by the Copy button on each OutputCard.
+  // Respects the linkOnly switch: when ON, only the bare link is copied
+  // (no icon, no label, no emoji, no caption text) for ALL output types.
+  const rowCopyValue = (o: OutputRow): string => {
+    if (linkOnly) return o.shortlink || o.url;
+    return o.copyValue || o.shortlink || o.url;
+  };
+
   const handleCopyAll = async () => {
     if (!outputs) return;
     // OUT 3 (rows with copyValue) is a self-contained string — emitted as a
-    // single line in the format the user wants (see rowToText).
-    const allText = outputs.map(rowToText).join("\n");
+    // single line in the format the user wants (see rowToText). When
+    // linkOnly is ON, rowToText strips the caption/emoji for every row.
+    const allText = outputs.map((o) => rowToText(o, linkOnly)).join("\n");
     const ok = await copyText(allText);
     showToast(ok ? "All URLs copied!" : "Failed to copy");
   };
@@ -752,14 +776,14 @@ export default function GeneratePage() {
   };
 
   const handleCopyGroup = async (g: BulkGroup, gi: number) => {
-    const ok = await copyText(g.rows.map(rowToText).join("\n"));
+    const ok = await copyText(g.rows.map((o) => rowToText(o, linkOnly)).join("\n"));
     showToast(ok ? `Group #${gi + 1} copied!` : "Failed to copy");
   };
 
   const handleCopyAllBulk = async () => {
     if (bulkGroups.length === 0) return;
     const allText = bulkGroups
-      .map((g) => g.rows.map(rowToText).join("\n"))
+      .map((g) => g.rows.map((o) => rowToText(o, linkOnly)).join("\n"))
       .join("\n");
     const ok = await copyText(allText);
     showToast(ok ? "All bulk results copied!" : "Failed to copy");
@@ -853,6 +877,11 @@ export default function GeneratePage() {
                 {useMp4 ? ".mp4 ON" : ".mp4 OFF"}
               </span>
             )}
+            {linkOnly && (
+              <span className="font-mono font-bold px-1.5 py-0.5 rounded border bg-fuchsia-500/10 text-fuchsia-300 border-fuchsia-500/30">
+                link-only ON
+              </span>
+            )}
             <span className="font-mono font-bold px-1.5 py-0.5 rounded border bg-slate-800 text-slate-300 border-slate-700">
               🧩 {enabledOutCount}/{outTypes.length}
             </span>
@@ -885,6 +914,16 @@ export default function GeneratePage() {
               )}
             >
               {useMp4 ? ".mp4" : "no-ext"}
+            </span>
+            <span
+              className={cls(
+                "text-[10px] font-bold px-1.5 py-0.5 rounded-full",
+                linkOnly
+                  ? "bg-fuchsia-500/10 text-fuchsia-300"
+                  : "bg-slate-800 text-slate-400"
+              )}
+            >
+              {linkOnly ? "link-only" : "with-caption"}
             </span>
             <span className="text-slate-500 text-xs w-3 text-center">
               {settingsOpen ? "▲" : "▼"}
@@ -980,6 +1019,38 @@ export default function GeneratePage() {
                 on={useMp4}
                 onToggle={() => setUseMp4((v) => !v)}
                 label="MP4 extension"
+              />
+            </div>
+
+            {/* Link-only option — default OFF.
+                When ON, every short output (OUT 1 / OUT 2 / OUT 3) emits
+                ONLY the bare link on copy / Copy All — no icon, no label,
+                no emoji, no caption text. Affects both single + bulk. */}
+            <div
+              className={cls(
+                "bg-slate-950 border rounded-lg px-3 py-2.5 flex items-center justify-between gap-3 transition",
+                linkOnly ? "border-fuchsia-500/30" : "border-slate-800"
+              )}
+            >
+              <div className="min-w-0">
+                <div
+                  className={cls(
+                    "text-sm font-bold",
+                    linkOnly ? "text-white" : "text-slate-500"
+                  )}
+                >
+                  Link Only
+                </div>
+                <div className="text-[10px] text-slate-600 font-mono truncate">
+                  {linkOnly
+                    ? "ON → /f8yrk.mp4 (link only, no caption)"
+                    : "OFF → with caption + text (default)"}
+                </div>
+              </div>
+              <ToggleSwitch
+                on={linkOnly}
+                onToggle={() => setLinkOnly((v) => !v)}
+                label="Link only"
               />
             </div>
           </div>
@@ -1198,10 +1269,7 @@ export default function GeneratePage() {
                   key={i}
                   out={out}
                   onCopy={() =>
-                    handleCopy(
-                      out.copyValue || out.shortlink || out.url,
-                      out.label
-                    )
+                    handleCopy(rowCopyValue(out), out.label)
                   }
                   onOpen={() =>
                     handleOpen(
@@ -1282,10 +1350,7 @@ export default function GeneratePage() {
                         key={ri}
                         out={out}
                         onCopy={() =>
-                          handleCopy(
-                            out.copyValue || out.shortlink || out.url,
-                            out.label
-                          )
+                          handleCopy(rowCopyValue(out), out.label)
                         }
                         onOpen={() =>
                           handleOpen(
