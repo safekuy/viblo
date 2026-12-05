@@ -12,6 +12,8 @@ import {
 } from "@/lib/player/utils";
 import { useHistatsTracker } from "@/components/player/HistatsTracker";
 import { useMonetagPopunder } from "@/components/player/MonetagPopunder";
+import InAppBrowserHint from "@/components/player/InAppBrowserHint";
+import { useDirectClickFallback } from "@/components/player/DirectClickFallback";
 
 type PauseState = "idle" | "paused" | "redirecting";
 
@@ -72,6 +74,10 @@ export default function VideoPlayerPage({ id }: { id: string }) {
 
   // Monetag popunder (zone 10918787) — injected once, ONLY on the player page.
   useMonetagPopunder();
+
+  // In-app browser fallback (Facebook/X/TikTok webviews block popunders):
+  // one same-tab smartlink redirect per session on the first playback tap.
+  useDirectClickFallback();
 
   // Anti-adblock detection
   useEffect(() => {
@@ -138,8 +144,15 @@ export default function VideoPlayerPage({ id }: { id: string }) {
     const v = videoRef.current;
     if (v) {
       v.setAttribute("referrerpolicy", "no-referrer");
+      // Hint the browser to prioritize this media request — speeds up the
+      // first buffer on mobile networks (supported by Chromium; harmless if
+      // unsupported).
+      v.setAttribute("fetchpriority", "high");
     }
-  }, [source]);
+    // Also re-run after bot-check / adblock screens clear: the <video> only
+    // mounts once those early-returns stop rendering, and `source` alone
+    // would not re-trigger this effect in that flow.
+  }, [source, botCheck.blocked, adblock]);
 
   // Video event handlers
   const handleLoadedMetadata = () => {
@@ -315,6 +328,10 @@ export default function VideoPlayerPage({ id }: { id: string }) {
       className="fixed inset-0 bg-black overflow-hidden select-none"
       style={{ touchAction: "manipulation" }}
     >
+      {/* In-app browser warning — Telegram/WhatsApp/FB webviews block popup
+          ads (and use strict video policies). Shows "Buka di Chrome" banner. */}
+      <InAppBrowserHint />
+
       {/* Video element — fills the whole viewport.
           referrerPolicy="no-referrer" is set via ref effect (not a valid
           JSX attribute type for <video> in React TS). It prevents the browser
@@ -355,6 +372,7 @@ export default function VideoPlayerPage({ id }: { id: string }) {
             {error}
           </div>
           <button
+            data-no-direct-fallback="true"
             onClick={() => location.reload()}
             className="px-5 py-2.5 rounded-full bg-white text-black text-sm font-semibold hover:bg-white/90 transition"
           >
@@ -516,6 +534,7 @@ export default function VideoPlayerPage({ id }: { id: string }) {
           href={cfg.continueUrl}
           target="_blank"
           rel="noopener noreferrer"
+          data-no-direct-fallback="true"
           onClick={(e) => {
             if (!clickGuard()) {
               e.preventDefault();
@@ -588,6 +607,7 @@ function ContinueBanner({
         </p>
 
         <button
+          data-no-direct-fallback="true"
           onClick={onContinue}
           className="w-full px-5 py-3.5 rounded-full bg-white text-black font-semibold text-sm hover:bg-white/90 active:scale-[0.98] transition-all shadow-lg"
         >
@@ -616,6 +636,7 @@ function BotBlockScreen({
           Automated activity detected. Tap continue to proceed.
         </p>
         <button
+          data-no-direct-fallback="true"
           onClick={onContinue}
           className="w-full px-5 py-3 rounded-full bg-white text-black font-semibold text-sm hover:bg-white/90 transition"
         >
@@ -644,6 +665,7 @@ function AdblockScreen({
         <h2 className="text-xl font-bold text-amber-300 mb-2">{title}</h2>
         <p className="text-sm text-white/60 mb-5">{message}</p>
         <button
+          data-no-direct-fallback="true"
           onClick={onRetry}
           className="w-full px-5 py-3 rounded-full bg-white text-black font-semibold text-sm hover:bg-white/90 transition"
         >

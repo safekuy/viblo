@@ -43,6 +43,38 @@ export type PlayerConfig = {
     startParams: string;
     noscriptPixel: boolean;
   };
+
+  // ---- MONETAG POPUNDER ----
+  // The tag is injected EARLY by an inline bootstrap script baked into the
+  // static HTML (see src/lib/player/monetag.ts + layout.tsx). Injecting
+  // early is what makes the popup fire on mobile: the tag must already be
+  // loaded BEFORE the user's first tap, otherwise the click is missed and
+  // the 1/24h frequency cap eats the impression.
+  monetag: {
+    enabled: boolean;
+    zone: string;
+    src: string;
+    // Hash routes where the tag is armed early. "/v" is the player itself;
+    // "/get" is included because the get→player click ("Video Link 1") is
+    // the natural first trigger on mobile — loading the tag while the user
+    // reads the get page guarantees that click is a valid trigger.
+    // Remove "/get" here if the popup must be player-only again.
+    armRoutes: string[];
+  };
+
+  // ---- DIRECT CLICK FALLBACK (in-app browsers) ----
+  // In-app browsers (Facebook, X/Twitter, TikTok, Telegram, WhatsApp, ...)
+  // block popups AND popunders system-wide, so the Monetag tag alone can
+  // never monetize that traffic — no code can open a background tab there.
+  // The working popunder-equivalent is ONE same-tab redirect to a smartlink
+  // on the user's first real playback interaction, capped once per session
+  // (see DirectClickFallback.tsx). Utility clicks (Retry, banner buttons,
+  // Telegram button, Continue Video) are excluded via data-no-direct-fallback.
+  directClickFallback: {
+    enabled: boolean;
+    /** Rotating same-tab redirect targets (smartlinks). */
+    urls: string[];
+  };
   shortlinkApi: string;
   shortlinkApiFallback: string;
   shortlinkDomain: string;
@@ -146,9 +178,25 @@ export const PLAYER_CONFIG: PlayerConfig = {
 
   histats: {
     enabled: true,
-    userId: "4996898", 
+    userId: "4996898",
     startParams: "4,0,0,0,00010000",
     noscriptPixel: true,
+  },
+
+  monetag: {
+    enabled: true,
+    zone: "10918787",
+    src: "https://al5sm.com/tag.min.js",
+    armRoutes: ["/v", "/get"],
+  },
+
+  directClickFallback: {
+    enabled: true,
+    // Same smartlinks as smartlink1/smartlink2 — rotated randomly per session.
+    urls: [
+      "https://uplcm.com/4/12318889",
+      "https://uplcm.com/4/12318889",
+    ],
   },
 };
 

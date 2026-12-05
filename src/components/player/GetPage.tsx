@@ -8,6 +8,7 @@ import {
   makeClickGuard,
 } from "@/lib/player/utils";
 import { useHistatsTracker } from "@/components/player/HistatsTracker";
+import InAppBrowserHint from "@/components/player/InAppBrowserHint";
 type BtnDef = {
   key: string;
   label: string;
@@ -52,14 +53,16 @@ export default function GetPage({ id }: { id: string }) {
   // page load, even if the user navigates between #/get and #/v.
   useHistatsTracker();
 
-  const [source, setSource] = useState("");
+  // Derived (not state): source is deterministic from the route id, and this
+  // component remounts with key={route.id} on every navigation. Equivalent to
+  // the old useState+useEffect but without setState-in-effect cascades.
+  const source = useMemo(
+    () => (id ? idToSource(id) : cfg.demoVideoUrl),
+    [id, cfg.demoVideoUrl]
+  );
   const [onlineCount, setOnlineCount] = useState(
     800 + Math.floor(Math.random() * 500)
   );
-
-  useEffect(() => {
-    setSource(id ? idToSource(id) : cfg.demoVideoUrl);
-  }, [id, cfg.demoVideoUrl]);
 
   // Build the 4 button definitions.
   // Labels are ALWAYS in sequential order: "Video Link 1" → "Video Link 4".
@@ -98,13 +101,15 @@ export default function GetPage({ id }: { id: string }) {
   }, [source, cfg]);
 
   // Buttons are already in order (1-4) with shuffled destinations — no
-  // additional rotation needed.
-  const [rotated, setRotated] = useState<BtnDef[]>([]);
+  // additional rotation needed. Derived directly from buttons (the old
+  // useState+useEffect copy was always equal to buttons one frame later).
+  // Each VideoButton still fades in with its own per-index delay.
+  const rotated = buttons;
 
+  // Inject the keyframe styles once (external-system sync — allowed in effects).
   useEffect(() => {
     injectStyles();
-    setRotated(buttons);
-  }, [buttons]);
+  }, []);
 
   // Online counter
   useEffect(() => {
@@ -129,6 +134,10 @@ export default function GetPage({ id }: { id: string }) {
           "radial-gradient(ellipse at 50% 30%, #1a2332 0%, #0a0e17 60%, #060810 100%)",
       }}
     >
+      {/* In-app browser warning — the get→player click is the main popup
+          trigger on mobile; warn users whose browser blocks popups. */}
+      <InAppBrowserHint />
+
       <div className="w-full max-w-sm flex flex-col items-center">
         {/* Title — large bold blue */}
         <h1
