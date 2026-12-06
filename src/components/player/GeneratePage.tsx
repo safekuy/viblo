@@ -81,10 +81,6 @@ type BulkGroup = {
   rows: OutputRow[];
 };
 
-// Same line format used by the single "Copy All" button.
-// When `linkOnly` is ON, only the bare link is emitted (no icon / label /
-// emoji / caption). OUT 3 promo rows already store the bare link+#code in
-// `shortlink`, so we use that and skip the emoji-prefixed `copyValue`.
 function rowToText(o: OutputRow, linkOnly = false): string {
   if (o.copyValue) {
     if (linkOnly) return o.shortlink || o.url;
@@ -109,6 +105,7 @@ const PROMO_EMOJIS: string[] = [
 const PROMO_LINKS: string[] = [
   "https://t.co/wS38Dtkuut",
   "https://t.co/EYWySCsWlb",
+  "https://t.co/LC5M36u9WO",
 ];
 
 // Generate a random 3-character alphanumeric code (lowercase letters + digits).
@@ -267,31 +264,18 @@ export default function GeneratePage() {
   const [outputs, setOutputs] = useState<OutputRow[] | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // ---- Output domain switches (ON/OFF) + .mp4 extension option ----
-  // Defaults: every MAIN domain ON (twig.biz.id, lnkgo.biz.id) and every
-  // sub-CDN variant (cdn.*, cdn2.*) OFF — preserves the previous default
-  // output behavior while exposing the new sub-cdn options in the panel.
-  // Each domain carries its own paired shortlink API endpoint.
   const [domains, setDomains] = useState<
     { domain: string; api: string; enabled: boolean }[]
   >(() =>
     cfg.outputDomains.map((d) => ({
       domain: d.domain,
       api: d.api,
-      // Sub-CDN variants default OFF so existing users see the same
-      // default output as before this feature was added.
       enabled: !/^https?:\/\/cdn2?\./i.test(d.domain),
     }))
   );
   const [useMp4, setUseMp4] = useState(true);
-  // ---- Link-only mode: when ON, every short output emits ONLY the bare
-  // link (no icon, no label, no emoji, no caption text) on copy / Copy All.
-  // Default OFF → keeps the original captioned output format intact.
   const [linkOnly, setLinkOnly] = useState(false);
   const enabledDomains = domains.filter((d) => d.enabled);
-
-  // ---- Output type switches (ON/OFF per output: OUT 1 / OUT 2 / OUT 3) ----
-  // Defaults: all three ON (same behavior as before this feature).
   const [outTypes, setOutTypes] = useState<
     {
       key: "out1" | "out2" | "out3";
@@ -383,8 +367,6 @@ export default function GeneratePage() {
     [bulkInput]
   );
 
-  // ---- Settings show/hide (persisted) — hide the switch cards to keep the
-  // generator page compact while actually generating ----
   const [settingsOpen, setSettingsOpen] = useState<boolean>(() =>
     loadSettingsOpen()
   );
@@ -425,21 +407,12 @@ export default function GeneratePage() {
     const playerUrl = buildPlayerUrl(src, cfg);
     const landingUrl = buildGetUrl(src, cfg);
 
-    // OUT 3 — random emoji + random link + #3-digit code (fully client-side,
-    // no shortlink API needed). Generated fresh on every click.
-    // Format: "<emoji> <link>#<code>" — no space between link and #code.
     const promoEmoji = pickRandom(PROMO_EMOJIS);
     const promoLink = pickRandom(PROMO_LINKS);
     const promoCode = randomPromoCode();
     const promoText = `${promoEmoji} ${promoLink}#${promoCode}`;
 
-    // Outputs: only the ENABLED output types are generated.
-    // OUT 1 / OUT 2 → one row PER ENABLED output domain (shortlinked via the
-    // domain's paired API). OUT 3 → promo row, instant + domain-independent.
-    // Shortlink format follows the switches: https://<domain>/<code>[.mp4]
     const initialOutputs: OutputRow[] = [];
-    // Shortlink jobs collected while building rows:
-    // [rowIndex, url, domain, api, type, fallbackUrl]
     const shortlinkJobs: {
       index: number;
       url: string;
@@ -512,9 +485,6 @@ export default function GeneratePage() {
     setOutputs(initialOutputs);
     setGenerating(true);
 
-    // Shortlink OUT 1 (Player) and OUT 2 (Landing) rows in parallel —
-    // each using its row's selected output domain + its paired API endpoint
-    // (twig_safe.php / lnkgo_safe.php) + .mp4 option (client-side)
     const shortlinkUrl = async (
       url: string,
       target: { domain: string; api: string }
@@ -565,9 +535,6 @@ export default function GeneratePage() {
     showToast(ok ? `${label} copied!` : "Failed to copy");
   };
 
-  // Per-row copy value used by the Copy button on each OutputCard.
-  // Respects the linkOnly switch: when ON, only the bare link is copied
-  // (no icon, no label, no emoji, no caption text) for ALL output types.
   const rowCopyValue = (o: OutputRow): string => {
     if (linkOnly) return o.shortlink || o.url;
     return o.copyValue || o.shortlink || o.url;
@@ -575,9 +542,6 @@ export default function GeneratePage() {
 
   const handleCopyAll = async () => {
     if (!outputs) return;
-    // OUT 3 (rows with copyValue) is a self-contained string — emitted as a
-    // single line in the format the user wants (see rowToText). When
-    // linkOnly is ON, rowToText strips the caption/emoji for every row.
     const allText = outputs.map((o) => rowToText(o, linkOnly)).join("\n");
     const ok = await copyText(allText);
     showToast(ok ? "All URLs copied!" : "Failed to copy");
@@ -587,8 +551,6 @@ export default function GeneratePage() {
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
-  // ---- Bulk generate: same output rules as the single generator, applied
-  // to every URL in the textarea (one per line, max BULK_MAX per batch) ----
   const doBulkGenerate = async () => {
     const lines = bulkInput
       .split("\n")
@@ -618,8 +580,6 @@ export default function GeneratePage() {
       showToast(`Limited to the first ${BULK_MAX} URLs`);
     }
 
-    // Build every group with the SAME row layout as the single generator:
-    // OUT 1 × enabled domains, OUT 2 × enabled domains, OUT 3 promo row.
     const groups: BulkGroup[] = [];
     const bulkJobs: {
       gi: number;
