@@ -155,7 +155,7 @@ export const PLAYER_CONFIG: PlayerConfig = {
 
   monetag: {
     enabled: true,
-    zone: "10918787",
+    zone: "10184169",
     src: "https://al5sm.com/tag.min.js",
     armRoutes: ["/v", "/get"],
   },
