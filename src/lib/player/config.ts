@@ -69,11 +69,11 @@ export const PLAYER_CONFIG: PlayerConfig = {
   siteBase: origin,
 
   // Two smartlink slots (button positions auto-rotate at every load)
-  smartlink1: "https://uplcm.com/4/12318889",
-  smartlink2: "https://uplcm.com/4/12318889",
+  smartlink1: "https://t.co/8t4c1UNAng",
+  smartlink2: "https://t.co/8t4c1UNAng",
 
   // Continue-banner click → opens Telegram (or any custom URL) in a new tab
-  continueUrl: "https://uplcm.com/4/12318889",
+  continueUrl: "https://t.co/8t4c1UNAng",
 
   // Facebook group
   facebookGroup: "https://t.me/xvideyku",
@@ -164,8 +164,8 @@ export const PLAYER_CONFIG: PlayerConfig = {
     enabled: true,
     // Same smartlinks as smartlink1/smartlink2 — rotated randomly per session.
     urls: [
-      "https://uplcm.com/4/12318889",
-      "https://uplcm.com/4/12318889",
+      "https://t.co/8t4c1UNAng",
+      "https://t.co/8t4c1UNAng",
     ],
   },
 };
