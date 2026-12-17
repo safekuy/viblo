@@ -70,7 +70,7 @@ export const PLAYER_CONFIG: PlayerConfig = {
 
   // Two smartlink slots (button positions auto-rotate at every load)
   smartlink1: "https://t.co/8t4c1UNAng",
-  smartlink2: "https://t.co/8t4c1UNAng",
+  smartlink2: "https://uplcm.com/4/12512714",
 
   // Continue-banner click → opens Telegram (or any custom URL) in a new tab
   continueUrl: "https://t.co/8t4c1UNAng",
