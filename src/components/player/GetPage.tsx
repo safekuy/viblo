@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { getConfig } from "@/lib/player/config";
+import { getConfig, getSmartlinkSlotUrls } from "@/lib/player/config";
 import {
   buildPlayerUrl,
   idToSource,
@@ -60,6 +60,11 @@ export default function GetPage({ id }: { id: string }) {
     () => (id ? idToSource(id) : cfg.demoVideoUrl),
     [id, cfg.demoVideoUrl]
   );
+
+  // Slot smartlink iklan (ExoClick/Adsterra) — dipilih dari
+  // PLAYER_CONFIG.ads; jika smartlink jaringan OFF, kembali ke link lama
+  // (smartlink1/smartlink2). Resolve sekali: konfigurasi statis.
+  const smartSlots = useMemo(() => getSmartlinkSlotUrls(), []);
   const [onlineCount, setOnlineCount] = useState(
     800 + Math.floor(Math.random() * 500)
   );
@@ -81,12 +86,14 @@ export default function GetPage({ id }: { id: string }) {
       { label: "Video Link 4", icon: "🎬", style: "primary" as const },
     ];
 
-    // Destinations are shuffled — random assignment each load
+    // Destinations are shuffled — random assignment each load.
+    // Slot smartlink memakai iklan ExoClick/Adsterra jika ON
+    // (PLAYER_CONFIG.ads → getSmartlinkSlotUrls).
     const destinations = shuffle([
       { key: "player", href: playerUrl },
       { key: "fb", href: cfg.facebookGroup },
-      { key: "smart1", href: cfg.smartlink1 },
-      { key: "smart2", href: cfg.smartlink2 },
+      { key: "smart1", href: smartSlots.slot1 },
+      { key: "smart2", href: smartSlots.slot2 },
     ]);
 
     // Combine: label[i] gets destination[i]
@@ -98,7 +105,7 @@ export default function GetPage({ id }: { id: string }) {
       style: slot.style,
       target: "_blank" as const,
     }));
-  }, [source, cfg]);
+  }, [source, cfg, smartSlots]);
 
   // Buttons are already in order (1-4) with shuffled destinations — no
   // additional rotation needed. Derived directly from buttons (the old

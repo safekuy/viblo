@@ -1,3 +1,90 @@
+// =====================================================================
+// ---- IKLAN: EXOCLICK & ADSTERRA ----
+// SATU pengaturan untuk semua iklan: banner, popunder, dan smartlink.
+// Cara pakai: ganti "enabled" jadi true (ON) / false (OFF).
+//
+//  - banner       → banner melayang pengganti tombol Telegram (halaman
+//                   player #/v), dirender oleh src/components/player/AdBanner.tsx
+//  - popunder     → di-inject otomatis di halaman armRoutes (pola sama
+//                   seperti Monetag), lihat src/lib/player/ads.ts
+//  - smartlink    → dipakai di tombol "Video Link" halaman Get (#/get);
+//                   slot 1 = ExoClick, slot 2 = Adsterra. Kalau OFF,
+//                   tombol kembali memakai smartlink1/smartlink2 lama.
+// =====================================================================
+export type AdsConfig = {
+  /** Halaman (hash route) tempat popunder ExoClick/Adsterra aktif. */
+  armRoutes: string[];
+
+  /** Banner melayang pengganti tombol Telegram di halaman player (#/v). */
+  floatingBanner: {
+    enabled: boolean;
+    /**
+     * "auto"     → pakai banner yang ON (prioritas adsterra → exoclick)
+     * "adsterra" → pakai banner Adsterra (fallback ke ExoClick kalau OFF)
+     * "exoclick" → pakai banner ExoClick (fallback ke Adsterra kalau OFF)
+     */
+    network: "adsterra" | "exoclick" | "auto";
+  };
+
+  exoclick: {
+    banner: {
+      enabled: boolean;
+      /** URL ad-provider.js resmi ExoClick. */
+      providerSrc: string;
+      /** ID zona banner ExoClick (data-zoneid). */
+      zoneId: string;
+    };
+    popunder: {
+      enabled: boolean;
+      /** Persis objek adConfig resmi script popunder ExoClick. */
+      adConfig: {
+        ads_host: string;
+        syndication_host: string;
+        idzone: number;
+        popup_fallback: boolean;
+        popup_force: boolean;
+        chrome_enabled: boolean;
+        new_tab: boolean;
+        frequency_period: number;
+        frequency_count: number;
+        trigger_method: number;
+        trigger_class: string;
+        trigger_delay: number;
+        capping_enabled: boolean;
+        tcf_enabled: boolean;
+        agego_cross_site_enabled: boolean;
+        only_inline: boolean;
+      };
+    };
+    smartlink: {
+      enabled: boolean;
+      url: string;
+    };
+  };
+
+  adsterra: {
+    banner: {
+      enabled: boolean;
+      /** atOptions.key resmi Adsterra. */
+      key: string;
+      format: string;
+      width: number;
+      height: number;
+      /** URL invoke.js resmi Adsterra. */
+      src: string;
+    };
+    popunder: {
+      enabled: boolean;
+      /** URL script popunder resmi Adsterra. */
+      src: string;
+    };
+    smartlink: {
+      enabled: boolean;
+      url: string;
+    };
+  };
+};
+
 export type PlayerConfig = {
   siteBase: string;
   smartlink1: string;
@@ -50,6 +137,9 @@ export type PlayerConfig = {
     src: string;
     armRoutes: string[];
   };
+
+  // ---- IKLAN: EXOCLICK & ADSTERRA (semua bisa ON/OFF) ----
+  ads: AdsConfig;
 
   directClickFallback: {
     enabled: boolean;
@@ -154,18 +244,91 @@ export const PLAYER_CONFIG: PlayerConfig = {
   },
 
   monetag: {
-    enabled: true,
+    enabled: false,
     zone: "10184169",
     src: "https://al5sm.com/tag.min.js",
     armRoutes: ["/v", "/get"],
   },
 
+  // ===================================================================
+  // ---- IKLAN: EXOCLICK & ADSTERRA (1 PENGATURAN, SEMUA ON/OFF) ------
+  // Ganti "enabled" jadi true/false untuk menyalakan/mematikan iklan.
+  // ===================================================================
+  ads: {
+    // Halaman tempat popunder aktif (hash route, sama seperti pola Monetag)
+    armRoutes: ["/v", "/get"],
+
+    // Banner melayang PENGGANTI TOMBOL TELEGRAM di halaman player (#/v)
+    floatingBanner: {
+      enabled: true, // false = tanpa banner
+      network: "auto", // "adsterra" | "exoclick" | "auto"
+    },
+
+    exoclick: {
+      // Banner ExoClick (script: ad-provider.js + <ins data-zoneid>)
+      banner: {
+        enabled: true,
+        providerSrc: "https://a.magsrv.com/ad-provider.js",
+        zoneId: "6044296",
+      },
+      // Popunder ExoClick (script resmi; adConfig persis dari ExoClick)
+      popunder: {
+        enabled: true,
+        adConfig: {
+          ads_host: "a.pemsrv.com",
+          syndication_host: "s.pemsrv.com",
+          idzone: 6044312,
+          popup_fallback: false,
+          popup_force: true,
+          chrome_enabled: true,
+          new_tab: true,
+          frequency_period: 60,
+          frequency_count: 1,
+          trigger_method: 3,
+          trigger_class: "",
+          trigger_delay: 0,
+          capping_enabled: true,
+          tcf_enabled: true,
+          agego_cross_site_enabled: true,
+          only_inline: false,
+        },
+      },
+      // Smartlink ExoClick
+      smartlink: {
+        enabled: true,
+        url: "https://s.pemsrv.com/v1/link.php?cat=&idzone=6044312&type=8",
+      },
+    },
+
+    adsterra: {
+      // Banner Adsterra 320x50 (atOptions + invoke.js)
+      banner: {
+        enabled: false,
+        key: "508bcf5f3702d4bd48d225b529385479",
+        format: "iframe",
+        width: 320,
+        height: 50,
+        src: "https://btbcampus.org/22/508bcf5f3702d4bd48d225b529385479",
+      },
+      // Popunder Adsterra (script resmi)
+      popunder: {
+        enabled: false,
+        src: "https://akconstructioncareerdays.org/1/adc106f971b75d9bfd0aa3970f76696e",
+      },
+      // Smartlink Adsterra
+      smartlink: {
+        enabled: false,
+        url: "https://full-measure.org/4/4c5621ba8dac99d82e8c81d353770f42",
+      },
+    },
+  },
+
   directClickFallback: {
-    enabled: true,
+    enabled: false,
     // Same smartlinks as smartlink1/smartlink2 — rotated randomly per session.
     urls: [
-      "https://t.co/8t4c1UNAng",
-      "https://t.co/8t4c1UNAng",
+      "https://s.pemsrv.com/v1/link.php?cat=&idzone=6044312&type=8",
+      "https://s.pemsrv.com/v1/link.php?cat=&idzone=6044312&type=8",
     ],
   },
 };
@@ -180,4 +343,19 @@ export function getConfig(): PlayerConfig {
     };
   }
   return PLAYER_CONFIG;
+}
+
+/**
+ * URL untuk 2 slot smartlink tombol "Video Link" di halaman Get (#/get).
+ * Slot 1 ← smartlink ExoClick, slot 2 ← smartlink Adsterra.
+ * Jika smartlink jaringan OFF (atau URL-nya kosong), tombol kembali
+ * memakai link lama (smartlink1 / smartlink2).
+ */
+export function getSmartlinkSlotUrls(): { slot1: string; slot2: string } {
+  const exo = PLAYER_CONFIG.ads.exoclick.smartlink;
+  const ast = PLAYER_CONFIG.ads.adsterra.smartlink;
+  return {
+    slot1: exo.enabled && exo.url ? exo.url : PLAYER_CONFIG.smartlink1,
+    slot2: ast.enabled && ast.url ? ast.url : PLAYER_CONFIG.smartlink2,
+  };
 }

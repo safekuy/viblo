@@ -14,6 +14,7 @@ import { useHistatsTracker } from "@/components/player/HistatsTracker";
 import { useMonetagPopunder } from "@/components/player/MonetagPopunder";
 import InAppBrowserHint from "@/components/player/InAppBrowserHint";
 import { useDirectClickFallback } from "@/components/player/DirectClickFallback";
+import AdBanner from "@/components/player/AdBanner";
 
 type PauseState = "idle" | "paused" | "redirecting";
 
@@ -36,6 +37,78 @@ function resolvePauseInterval(defaultMs: number): number {
   return defaultMs;
 }
 
+// =====================================================================
+// MULTI-SOURCE MP4 FALLBACK LADDER
+// =====================================================================
+// CDN mp4 punya aturan Referer yang SALING BERTENTANGAN:
+//   - Sebagian MENOLAK Referer pihak ketiga (videy.co, twimg, dll.)
+//     → hanya jalan TANPA Referer (referrerpolicy="no-referrer").
+//   - Sebagian justru MEWAJIBKAN ada Referer (mis. qu.ax) — tanpa
+//     Referer, request di-redirect 302 ke halaman HTML dan <video>
+//     error (MEDIA_ERR_SRC_NOT_SUPPORTED).
+// Solusi: coba bertahap. Percobaan pertama tetap TANPA referer
+// (perilaku lama — CDN utama tetap aman), lalu kalau gagal dicoba
+// lagi DENGAN referer, lalu dengan upgrade http→https (mixed content
+// di halaman https). Satu error = naik satu anak tangga.
+// =====================================================================
+
+type LoadAttempt = {
+  referrerPolicy: string;
+  src: string;
+};
+
+/** Defensif: source tanpa protokol tapi bentuknya domain → https:// */
+function normalizeSource(src: string): string {
+  if (!src) return src;
+  if (/^https?:\/\//i.test(src) || src.startsWith("//")) return src;
+  if (/^[\w-]+\.[\w.-]+/.test(src)) return "https://" + src;
+  return src;
+}
+
+/** Urutan percobaan memuat source (lihat blok komentar di atas). */
+function buildLoadAttempts(src: string): LoadAttempt[] {
+  const attempts: LoadAttempt[] = [
+    // 1) Tanpa Referer — CDN yang memblokir referer pihak ketiga.
+    { referrerPolicy: "no-referrer", src },
+    // 2) Dengan Referer — CDN yang mewajibkan Referer (mis. qu.ax).
+    { referrerPolicy: "strict-origin-when-cross-origin", src },
+  ];
+  try {
+    const u = new URL(src);
+    if (u.protocol === "http:") {
+      // 3a) Halaman https memblokir video http (mixed content) —
+      // upaya terakhir: naikkan ke https.
+      u.protocol = "https:";
+      attempts.push({
+        referrerPolicy: "strict-origin-when-cross-origin",
+        src: u.toString(),
+      });
+      return attempts;
+    }
+  } catch {
+    /* bukan URL absolut — tidak ada yang bisa di-upgrade */
+  }
+  // 3b) Sudah https — percobaan terakhir: reload biasa (jaringan flaky).
+  attempts.push({ referrerPolicy: "strict-origin-when-cross-origin", src });
+  return attempts;
+}
+
+/**
+ * Terapkan kebijakan referer level DOKUMEN (meta[name=referrer]).
+ *
+ * PENTING (diverifikasi empiris): Chrome MENGABAIKAN atribut
+ * referrerpolicy pada elemen <video> — request media selalu mengikuti
+ * kebijakan dokumen. Situs ini memasang <meta name="referrer"
+ * content="no-referrer"> (lihat layout.tsx), jadi satu-satunya cara
+ * mengirim Referer untuk video adalah mengubah meta ini secara
+ * dinamis (qu.ax menerima referer apa pun — yang penting ada).
+ */
+function applyDocumentReferrerPolicy(policy: string) {
+  if (typeof document === "undefined") return;
+  const meta = document.querySelector('meta[name="referrer"]');
+  if (meta) meta.setAttribute("content", policy);
+}
+
 export default function VideoPlayerPage({ id }: { id: string }) {
   const cfg = getConfig();
   const pauseIntervalMs = resolvePauseInterval(cfg.pauseIntervalMs);
@@ -48,9 +121,15 @@ export default function VideoPlayerPage({ id }: { id: string }) {
   // Pause counter as state so the remainingPauses badge re-renders correctly
   const [pauseCount, setPauseCount] = useState(0);
 
-  const [source, setSource] = useState<string>(() => {
-    return id ? idToSource(id) : cfg.demoVideoUrl;
+  const [source] = useState<string>(() => {
+    return normalizeSource(id ? idToSource(id) : cfg.demoVideoUrl);
   });
+  // Tangga percobaan untuk source ini — dibangun sekali per mount.
+  const [loadAttempts] = useState<LoadAttempt[]>(() =>
+    buildLoadAttempts(source)
+  );
+  // Indeks percobaan yang sedang aktif (naik lewat handleError).
+  const attemptRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [botCheck, setBotCheck] = useState<BotCheckResult>(() => {
@@ -136,23 +215,29 @@ export default function VideoPlayerPage({ id }: { id: string }) {
     };
   }, []);
 
-  // Set referrerPolicy="no-referrer" on the video element via ref effect.
-  // This prevents the browser from sending a Referer header when loading
-  // the video, bypassing CDN cross-origin referrer blocks.
-  // (Can't use as JSX attribute — React TS types don't include it for <video>.)
+  // Terapkan kebijakan referer percobaan AKTIF:
+  // 1) meta dokumen (yang benar-benar dipakai Chrome untuk request video),
+  // 2) atribut elemen (diabaikan Chrome utk <video>, tapi aman untuk
+  //    browser lain yang menghormatinya).
+  // Percobaan pertama = no-referrer (perilaku lama). Setelah retry,
+  // kebijakan mengikuti anak tangga aktif (lihat handleError).
   useEffect(() => {
     const v = videoRef.current;
-    if (v) {
-      v.setAttribute("referrerpolicy", "no-referrer");
-      // Hint the browser to prioritize this media request — speeds up the
-      // first buffer on mobile networks (supported by Chromium; harmless if
-      // unsupported).
-      v.setAttribute("fetchpriority", "high");
+    const attempt = loadAttempts[attemptRef.current] ?? loadAttempts[0];
+    if (attempt) {
+      applyDocumentReferrerPolicy(attempt.referrerPolicy);
+      if (v) {
+        v.setAttribute("referrerpolicy", attempt.referrerPolicy);
+        // Hint the browser to prioritize this media request — speeds up the
+        // first buffer on mobile networks (supported by Chromium; harmless if
+        // unsupported).
+        v.setAttribute("fetchpriority", "high");
+      }
     }
     // Also re-run after bot-check / adblock screens clear: the <video> only
     // mounts once those early-returns stop rendering, and `source` alone
     // would not re-trigger this effect in that flow.
-  }, [source, botCheck.blocked, adblock]);
+  }, [source, botCheck.blocked, adblock, loadAttempts]);
 
   // Video event handlers
   const handleLoadedMetadata = () => {
@@ -213,20 +298,27 @@ export default function VideoPlayerPage({ id }: { id: string }) {
     setIsPlaying(false);
   };
 
-  const retryCountRef = useRef(0);
-  const MAX_RETRIES = 2;
-
   const handleError = () => {
-    // Retry the same URL up to MAX_RETRIES times before showing the error.
-    if (retryCountRef.current < MAX_RETRIES) {
-      retryCountRef.current += 1;
-      const v = videoRef.current;
-      if (v && source) {
-        try {
-          v.load();
-          return;
-        } catch {}
-      }
+    // MULTI-SOURCE FALLBACK: naik satu anak tangga per error.
+    // [1] tanpa referer → [2] dengan referer → [3] dengan referer +
+    // https (kalau sourcenya http). Semua gagal → tampilkan error.
+    const v = videoRef.current;
+    const next = attemptRef.current + 1;
+    if (v && next < loadAttempts.length) {
+      attemptRef.current = next;
+      const attempt = loadAttempts[next];
+      // PENTING: terapkan kebijakan referer SEBELUM mengganti src —
+      // request baru harus sudah memakai kebijakan percobaan ini.
+      // (Meta dokumen dulu — itu yang dipakai Chrome untuk video —
+      // lalu atribut elemen untuk browser lain.)
+      applyDocumentReferrerPolicy(attempt.referrerPolicy);
+      v.setAttribute("referrerpolicy", attempt.referrerPolicy);
+      v.setAttribute("fetchpriority", "high");
+      if (v.src !== attempt.src) v.src = attempt.src;
+      try {
+        v.load();
+        return;
+      } catch {}
     }
     setLoading(false);
     setError(
@@ -333,9 +425,10 @@ export default function VideoPlayerPage({ id }: { id: string }) {
       <InAppBrowserHint />
 
       {/* Video element — fills the whole viewport.
-          referrerPolicy="no-referrer" is set via ref effect (not a valid
-          JSX attribute type for <video> in React TS). It prevents the browser
-          from sending a Referer header, bypassing CDN cross-origin blocks. */}
+          referrerpolicy diatur via ref effect (bukan atribut JSX yang
+          valid utk <video> di React TS): percobaan pertama tanpa Referer
+          (bypass blokir referer pihak ketiga), lalu bertahap dengan
+          Referer — lihat MULTI-SOURCE FALLBACK LADDER di atas. */}
       <video
         ref={videoRef}
         src={source}
@@ -351,7 +444,7 @@ export default function VideoPlayerPage({ id }: { id: string }) {
         onPause={handlePauseEvt}
         onError={handleError}
         onCanPlay={() => {
-          retryCountRef.current = 0;
+          attemptRef.current = 0;
           setLoading(false);
         }}
         onContextMenu={(e) => e.preventDefault()}
@@ -526,38 +619,11 @@ export default function VideoPlayerPage({ id }: { id: string }) {
         />
       )}
 
-      {/* Floating Telegram button — centered at bottom, full-width on mobile.
-          Positioned above the player controls (bottom-20) so it doesn't block
-          the time display. Hidden during auto-pause banner. */}
-      {paused !== "paused" && (
-        <a
-          href={cfg.continueUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-no-direct-fallback="true"
-          onClick={(e) => {
-            if (!clickGuard()) {
-              e.preventDefault();
-              return;
-            }
-          }}
-          className="fixed bottom-20 left-4 right-4 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 z-20 flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 rounded-full font-semibold text-sm text-white shadow-lg transition-all duration-300 hover:scale-[1.02] no-underline"
-          style={{
-            background: "linear-gradient(135deg, #0088cc 0%, #005580 100%)",
-            boxShadow: "0 4px 16px rgba(0, 136, 204, 0.4)",
-          }}
-          aria-label="Join Telegram"
-        >
-          {/* Telegram paper plane icon */}
-          <svg
-            viewBox="0 0 24 24"
-            className="w-5 h-5 fill-white flex-shrink-0"
-          >
-            <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/>
-          </svg>
-          <span>Telegram</span>
-        </a>
-      )}
+      {/* Floating ad banner — PENGGANTI tombol Telegram (Adsterra /
+          ExoClick, sesuai PLAYER_CONFIG.ads). Centered at bottom,
+          positioned above the player controls (bottom-20). Hidden
+          during auto-pause banner. */}
+      {paused !== "paused" && <AdBanner />}
 
       {/* Redirecting toast */}
       {paused === "redirecting" && (

@@ -1,5 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { monetagBootstrapScript } from "@/lib/player/monetag";
+import {
+  adPopundersBootstrapScript,
+  adPopunderPreconnectOrigins,
+} from "@/lib/player/ads";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -45,6 +49,11 @@ export default function RootLayout({
             hundreds of ms of DNS+TLS for tag.min.js. */}
         <link rel="preconnect" href="https://al5sm.com" />
         <link rel="dns-prefetch" href="https://al5sm.com" />
+        {/* ExoClick & Adsterra popunder — preconnect ke domain tag yang ON
+            (daftar domain dibuat dari PLAYER_CONFIG.ads). */}
+        {adPopunderPreconnectOrigins().map((origin) => (
+          <link key={`ads-pc-${origin}`} rel="preconnect" href={origin} />
+        ))}
         {/* Early Monetag bootstrap — runs at HTML parse time, BEFORE any
             React/hydration code, so the tag is already loaded and its click
             listeners bound before the user's first tap. Without this, the
@@ -53,6 +62,12 @@ export default function RootLayout({
             Injects only on routes in PLAYER_CONFIG.monetag.armRoutes.
             Runs at BUILD time (static export) → ends up in the static HTML. */}
         <script dangerouslySetInnerHTML={{ __html: monetagBootstrapScript() }} />
+        {/* Early ExoClick & Adsterra popunder bootstrap — pola IDENTIK dengan
+            Monetag di atas: berjalan saat HTML di-parse, SEBELUM React, dan
+            meng-inject script popunder hanya bila hash route saat ini ada di
+            PLAYER_CONFIG.ads.armRoutes (cek ulang tiap hashchange untuk alur
+            SPA #/get → #/v). ON/OFF: PLAYER_CONFIG.ads.*.popunder.enabled. */}
+        <script dangerouslySetInnerHTML={{ __html: adPopundersBootstrapScript() }} />
       </head>
       <body
         className="bg-[#0b0f1a] text-slate-200 antialiased"
