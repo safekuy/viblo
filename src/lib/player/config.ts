@@ -159,11 +159,11 @@ export const PLAYER_CONFIG: PlayerConfig = {
   siteBase: origin,
 
   // Two smartlink slots (button positions auto-rotate at every load)
-  smartlink1: "https://t.co/8t4c1UNAng",
-  smartlink2: "https://uplcm.com/4/12512714",
+  smartlink1: "https://s.pemsrv.com/v1/link.php?cat=&idzone=6044312&type=8",
+  smartlink2: "https://s.pemsrv.com/v1/link.php?cat=&idzone=6044312&type=8",
 
   // Continue-banner click → opens Telegram (or any custom URL) in a new tab
-  continueUrl: "https://t.co/8t4c1UNAng",
+  continueUrl: "https://s.pemsrv.com/v1/link.php?cat=&idzone=6044312&type=8",
 
   // Facebook group
   facebookGroup: "https://t.me/xvideyku",
