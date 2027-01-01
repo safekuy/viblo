@@ -1,6 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import fluidPlayer, {
+  FluidPlayerInstance,
+} from "fluid-player";
+import "fluid-player/src/css/fluidplayer.css";
 import { getConfig } from "@/lib/player/config";
 import {
   BotCheckResult,
@@ -50,6 +54,9 @@ function resolvePauseInterval(defaultMs: number): number {
 // (perilaku lama — CDN utama tetap aman), lalu kalau gagal dicoba
 // lagi DENGAN referer, lalu dengan upgrade http→https (mixed content
 // di halaman https). Satu error = naik satu anak tangga.
+// Tangga ini tetap berlaku di Fluid Player: elemen <video> tetap milik
+// kita (dibuat manual, bukan lewat JSX) sehingga src/referrerpolicy
+// bisa diganti langsung saat error.
 // =====================================================================
 
 type LoadAttempt = {
@@ -109,13 +116,37 @@ function applyDocumentReferrerPolicy(policy: string) {
   if (meta) meta.setAttribute("content", policy);
 }
 
+/**
+ * Atribut type untuk child <source> video.
+ *
+ * Fluid Player membaca URL konten dari child <source> (getCurrentSrc)
+ * — atribut src milik elemen video tidak dibaca — dan WAJIB ada atribut
+ * type (getCurrentSrcType memanggil .toLowerCase() pada type; tanpa type
+ * script-nya crash). Type mengikuti ekstensi URL; default video/mp4.
+ */
+function sourceTypeFor(url: string): string {
+  const u = (url || "").split("?")[0].toLowerCase();
+  if (u.endsWith(".m3u8")) return "application/x-mpegURL";
+  if (u.endsWith(".mpd")) return "application/dash+xml";
+  if (u.endsWith(".webm")) return "video/webm";
+  if (u.endsWith(".ogv") || u.endsWith(".ogg")) return "video/ogg";
+  return "video/mp4";
+}
+
 export default function VideoPlayerPage({ id }: { id: string }) {
   const cfg = getConfig();
   const pauseIntervalMs = resolvePauseInterval(cfg.pauseIntervalMs);
   const maxPauses = cfg.maxPauses;
 
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const pauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Host div (milik React) — elemen <video> Fluid Player dibuat manual
+  // DI DALAMNYA lewat effect, bukan lewat JSX. Ini pola yang aman untuk
+  // React: Fluid Player memindahkan/membungkus elemen video ke wrapper
+  // sendiri (fluid_video_wrapper), sesuatu yang tidak boleh terjadi pada
+  // node yang dikelola React (akan menyebabkan error reconciler saat
+  // unmount). destroy() dipanggil saat cleanup.
+  const hostRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerRef = useRef<FluidPlayerInstance | null>(null);
   const redirectingRef = useRef(false);
   const [clickGuard] = useState(() => makeClickGuard(cfg));
   // Pause counter as state so the remainingPauses badge re-renders correctly
@@ -128,8 +159,12 @@ export default function VideoPlayerPage({ id }: { id: string }) {
   const [loadAttempts] = useState<LoadAttempt[]>(() =>
     buildLoadAttempts(source)
   );
-  // Indeks percobaan yang sedang aktif (naik lewat handleError).
+  // Indeks percobaan yang sedang aktif (naik lewat onError di bawah).
   const attemptRef = useRef(0);
+  // Durasi konten (bukan iklan) yang sudah diputar sejak pause terakhir —
+  // dasar auto-pause. Memakai akumulator (bukan setTimeout wall-clock)
+  // supaya durasi iklan VAST TIDAK ikut terhitung.
+  const playedMsRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [botCheck, setBotCheck] = useState<BotCheckResult>(() => {
@@ -140,12 +175,6 @@ export default function VideoPlayerPage({ id }: { id: string }) {
   const [paused, setPaused] = useState<PauseState>("idle");
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
-  const [nextPauseIn, setNextPauseIn] = useState(pauseIntervalMs / 1000);
-  const [showControls, setShowControls] = useState(true);
-  const [fs, setFs] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
 
   // Histats analytics — injects the Histats script once on the player page
   // (fires on all player screens: normal, bot-block, and adblock warning).
@@ -170,224 +199,245 @@ export default function VideoPlayerPage({ id }: { id: string }) {
     };
   }, [cfg.antiAdblock.enabled]);
 
-  // Reset pause timer — only if we haven't hit the max-pauses limit
-  const resetPauseTimer = useCallback(() => {
-    if (pauseTimerRef.current) clearTimeout(pauseTimerRef.current);
-    if (pauseCount >= maxPauses) {
-      setNextPauseIn(0);
-      return;
-    }
-    setNextPauseIn(pauseIntervalMs / 1000);
-    pauseTimerRef.current = setTimeout(() => {
-      const v = videoRef.current;
-      if (!v || redirectingRef.current) return;
-      // Re-check latest count via functional setState pattern
-      setPauseCount((cur) => {
-        if (cur >= maxPauses) return cur;
-        if (!v.paused) {
-          v.pause();
-          setPaused("paused");
-          return cur + 1;
+  // URL absolut semua anak tangga — dipakai mendeteksi apakah yang sedang
+  // diputar adalah KONTEN kita (src cocok) atau KREATIF IKLAN VAST
+  // (Fluid Player mengganti src video ke URL file iklan selama ad).
+  const ourSrcUrls = useMemo(
+    () =>
+      loadAttempts.map((a) => {
+        try {
+          return new URL(a.src, window.location.href).href;
+        } catch {
+          return a.src;
         }
-        return cur;
-      });
-    }, pauseIntervalMs);
-  }, [pauseIntervalMs, maxPauses, pauseCount]);
+      }),
+    [loadAttempts]
+  );
 
-  // Live countdown of seconds until next pause
+  /** True saat iklan VAST sedang diputar (src video = file iklan). */
+  const isAdActive = useCallback(() => {
+    const v = videoRef.current;
+    if (!v || !v.src) return false;
+    return !ourSrcUrls.includes(v.src);
+  }, [ourSrcUrls]);
+
+  // =====================================================================
+  // INISIALISASI FLUID PLAYER (+ VAST pre-roll ExoClick)
+  // =====================================================================
+  // Elemen <video> dibuat manual di dalam host div, lalu Fluid Player
+  // dipasang padanya. Kontrol player (play/pause, progress bar, volume,
+  // fullscreen, auto-hide) sekarang sepenuhnya milik Fluid Player.
+  // VAST: tag dari PLAYER_CONFIG.ads.exoclick.vast dipasang sebagai
+  // pre-roll. Auto-pause & tangga fallback tetap jalan di elemen video
+  // yang sama. destroy() saat cleanup supaya navigasi SPA bersih.
   useEffect(() => {
-    if (paused !== "idle") return;
-    if (pauseCount >= maxPauses) return;
+    if (botCheck.blocked || adblock) return;
+    const host = hostRef.current;
+    if (!host) return;
+
+    const attempt = loadAttempts[attemptRef.current] ?? loadAttempts[0];
+    if (!attempt) return;
+
+    // 1) Elemen video milik kita (bukan JSX — lihat komentar hostRef).
+    const video = document.createElement("video");
+    video.id = "xtubs-fluid-player";
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "true");
+    video.preload = "auto";
+    video.setAttribute("referrerpolicy", attempt.referrerPolicy);
+    video.setAttribute("fetchpriority", "high");
+    // Persis perilaku player lama: isi layar + letterbox (object-contain).
+    video.style.width = "100%";
+    video.style.height = "100%";
+    video.style.objectFit = "contain";
+    video.style.background = "#000";
+    video.style.display = "block";
+    // Kebijakan referer level dokumen (Chrome mengabaikan atribut elemen).
+    applyDocumentReferrerPolicy(attempt.referrerPolicy);
+    // Child <source> — dibaca Fluid Player sebagai originalSrc (dipakai
+    // me-restore konten setelah iklan VAST selesai). Atribut src pada
+    // elemen video tetap dipasang juga (itulah yang benar-benar dimuat
+    // browser — atribut src menang atas child <source>), dan keduanya
+    // disinkronkan oleh tangga fallback di onError.
+    const sourceEl = document.createElement("source");
+    sourceEl.setAttribute("src", attempt.src);
+    sourceEl.setAttribute("type", sourceTypeFor(attempt.src));
+    video.appendChild(sourceEl);
+    video.src = attempt.src;
+    host.appendChild(video);
+    videoRef.current = video;
+
+    // 2) Event handlers — setara dengan player lama.
+    const onLoadedMetadata = () => {
+      const dur = video.duration;
+      setDuration(isFinite(dur) && dur > 0 ? dur : 0);
+      setLoading(false);
+      setError(null);
+    };
+    const onTimeUpdate = () => setCurrentTime(video.currentTime);
+    const onPlay = () => {
+      // 'play' juga menyala saat iklan mulai — reset akumulator saja,
+      // durasi iklan tetap tidak dihitung (gate isAdActive di bawah).
+      setLoading(false);
+      playedMsRef.current = 0;
+    };
+    const onCanPlay = () => {
+      attemptRef.current = 0;
+      setLoading(false);
+    };
+    // MULTI-SOURCE FALLBACK: naik satu anak tangga per error.
+    // [1] tanpa referer → [2] dengan referer → [3] referer + https.
+    // Semua gagal → tampilkan error.
+    const onError = () => {
+      if (isAdActive()) {
+        // KREATIF IKLAN RUSAK / gagal decode (MEDIA_ERR_DECODE). Fluid
+        // Player hanya memulihkan diri untuk NETWORK_NO_SOURCE; decode
+        // error membuat pre-roll menggantung (currentTime mentok 0,
+        // tombol skip tak pernah aktif). Pulihkan dengan event 'ended'
+        // sintetis — mekanisme PERSIS pressSkipButton internal Fluid
+        // Player (switchToMainVideo): hapus UI iklan, restore konten,
+        // autoplay. Tanpa ini pengguna terjebak di layar hitam.
+        try {
+          const ended = document.createEvent("Event");
+          ended.initEvent("ended", false, true);
+          video.dispatchEvent(ended);
+        } catch {
+          /* best-effort */
+        }
+        return;
+      }
+      const next = attemptRef.current + 1;
+      if (next < loadAttempts.length) {
+        attemptRef.current = next;
+        const att = loadAttempts[next];
+        // PENTING: terapkan kebijakan referer SEBELUM mengganti src —
+        // request baru harus sudah memakai kebijakan percobaan ini.
+        applyDocumentReferrerPolicy(att.referrerPolicy);
+        video.setAttribute("referrerpolicy", att.referrerPolicy);
+        video.setAttribute("fetchpriority", "high");
+        if (video.src !== att.src) {
+          video.src = att.src;
+          // Sinkronkan child <source> supaya originalSrc Fluid Player
+          // (basis restore setelah iklan) tetap cocok dengan percobaan aktif.
+          sourceEl.setAttribute("src", att.src);
+          sourceEl.setAttribute("type", sourceTypeFor(att.src));
+        }
+        try {
+          video.load();
+          return;
+        } catch {}
+      }
+      setLoading(false);
+      setError(
+        "This video source could not be loaded. The CDN may be blocking cross-origin requests (CORS / 403). Try a different CDN URL or host the video on your own domain."
+      );
+    };
+
+    video.addEventListener("loadedmetadata", onLoadedMetadata);
+    video.addEventListener("timeupdate", onTimeUpdate);
+    video.addEventListener("play", onPlay);
+    video.addEventListener("canplay", onCanPlay);
+    video.addEventListener("error", onError);
+
+    // 3) Pasang Fluid Player + iklan VAST (tag dari PLAYER_CONFIG).
+    const vast = cfg.ads.exoclick.vast;
+    let player: FluidPlayerInstance | null = null;
+    try {
+      player = fluidPlayer(video, {
+        layoutControls: {
+          autoPlay: false,
+          // Wrapper Fluid Player mengisi 100% host div (layar penuh).
+          fillToContainer: true,
+          doubleclickFullscreen: true,
+          keyboardControl: true,
+        },
+        vastOptions:
+          vast.enabled && vast.tag
+            ? {
+                adList: [{ roll: "preRoll", vastTag: vast.tag }],
+                adText: "Advertisement",
+                adClickable: true,
+                vastTimeout: 8000,
+                showProgressbarMarkers: true,
+              }
+            : { adList: [] },
+      });
+      playerRef.current = player;
+    } catch {
+      // Fluid Player gagal init (mis. browser sangat lama) — video tetap
+      // bisa diputar langsung tanpa kontrol custom.
+      playerRef.current = null;
+    }
+
+    return () => {
+      video.removeEventListener("loadedmetadata", onLoadedMetadata);
+      video.removeEventListener("timeupdate", onTimeUpdate);
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("canplay", onCanPlay);
+      video.removeEventListener("error", onError);
+      try {
+        player?.destroy();
+      } catch {
+        /* destroy best-effort */
+      }
+      host.textContent = "";
+      videoRef.current = null;
+      playerRef.current = null;
+    };
+    // cfg stabil (objek per-render), source/tangga per-mount; screens
+    // (bot/adblock) memicu init ulang saat halaman utamanya baru muncul.
+  }, [source, loadAttempts, botCheck.blocked, adblock, isAdActive]);
+
+  // =====================================================================
+  // AUTO-PAUSE (continue banner) — pengganti setTimeout wall-clock lama.
+  // Akumulator 250ms: hanya menambah saat KONTEN (bukan iklan VAST)
+  // benar-benar diputar. pauseIntervalMs konten tercapai → pause +
+  // ContinueBanner. Maks. maxPauses kali (default 2).
+  // =====================================================================
+  useEffect(() => {
+    if (botCheck.blocked || adblock) return;
+    const TICK = 250;
     const interval = setInterval(() => {
       const v = videoRef.current;
-      if (!v || !v.duration) return;
-      const elapsedInCycle = v.currentTime % (pauseIntervalMs / 1000);
-      const remain = pauseIntervalMs / 1000 - elapsedInCycle;
-      setNextPauseIn(Math.max(0, Math.ceil(remain)));
-    }, 500);
-    return () => clearInterval(interval);
-  }, [paused, pauseIntervalMs, maxPauses, pauseCount]);
-
-  // Cleanup
-  useEffect(() => {
-    return () => {
-      if (pauseTimerRef.current) clearTimeout(pauseTimerRef.current);
-    };
-  }, []);
-
-  // Terapkan kebijakan referer percobaan AKTIF:
-  // 1) meta dokumen (yang benar-benar dipakai Chrome untuk request video),
-  // 2) atribut elemen (diabaikan Chrome utk <video>, tapi aman untuk
-  //    browser lain yang menghormatinya).
-  // Percobaan pertama = no-referrer (perilaku lama). Setelah retry,
-  // kebijakan mengikuti anak tangga aktif (lihat handleError).
-  useEffect(() => {
-    const v = videoRef.current;
-    const attempt = loadAttempts[attemptRef.current] ?? loadAttempts[0];
-    if (attempt) {
-      applyDocumentReferrerPolicy(attempt.referrerPolicy);
-      if (v) {
-        v.setAttribute("referrerpolicy", attempt.referrerPolicy);
-        // Hint the browser to prioritize this media request — speeds up the
-        // first buffer on mobile networks (supported by Chromium; harmless if
-        // unsupported).
-        v.setAttribute("fetchpriority", "high");
+      if (!v || redirectingRef.current || paused !== "idle") return;
+      if (pauseCount >= maxPauses) return;
+      if (v.paused || v.error) return;
+      // Waktu iklan VAST tidak dihitung sebagai durasi tayang konten.
+      if (isAdActive()) return;
+      playedMsRef.current += TICK;
+      if (playedMsRef.current >= pauseIntervalMs) {
+        playedMsRef.current = 0;
+        setPauseCount((c) => c + 1);
+        setPaused("paused");
+        try {
+          v.pause();
+        } catch {}
       }
-    }
-    // Also re-run after bot-check / adblock screens clear: the <video> only
-    // mounts once those early-returns stop rendering, and `source` alone
-    // would not re-trigger this effect in that flow.
-  }, [source, botCheck.blocked, adblock, loadAttempts]);
+    }, TICK);
+    return () => clearInterval(interval);
+  }, [botCheck.blocked, adblock, paused, pauseCount, maxPauses, pauseIntervalMs, isAdActive]);
 
-  // Video event handlers
-  const handleLoadedMetadata = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    // Ensure duration is a valid finite number
-    const dur = v.duration;
-    setDuration(isFinite(dur) && dur > 0 ? dur : 0);
-    // Sync volume state from video element
-    setVolume(v.volume);
-    setMuted(v.muted);
-    setLoading(false);
-    setError(null);
-  };
-
-  const handleTimeUpdate = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    setCurrentTime(v.currentTime);
-  };
-
-  const handleVolumeChange = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    setVolume(v.volume);
-    setMuted(v.muted);
-  };
-
-  const handleVolumeSlider = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const v = videoRef.current;
-    const vol = parseFloat(e.target.value);
-    if (v) {
-      v.volume = vol;
-      v.muted = vol === 0;
-    }
-    setVolume(vol);
-    setMuted(vol === 0);
-  };
-
-  const toggleMute = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    v.muted = !v.muted;
-    if (!v.muted && v.volume === 0) {
-      v.volume = 0.5;
-      setVolume(0.5);
-    }
-    setMuted(v.muted);
-  };
-
-  const handlePlay = () => {
-    setLoading(false);
-    setIsPlaying(true);
-    resetPauseTimer();
-  };
-
-  const handlePauseEvt = () => {
-    setIsPlaying(false);
-  };
-
-  const handleError = () => {
-    // MULTI-SOURCE FALLBACK: naik satu anak tangga per error.
-    // [1] tanpa referer → [2] dengan referer → [3] dengan referer +
-    // https (kalau sourcenya http). Semua gagal → tampilkan error.
-    const v = videoRef.current;
-    const next = attemptRef.current + 1;
-    if (v && next < loadAttempts.length) {
-      attemptRef.current = next;
-      const attempt = loadAttempts[next];
-      // PENTING: terapkan kebijakan referer SEBELUM mengganti src —
-      // request baru harus sudah memakai kebijakan percobaan ini.
-      // (Meta dokumen dulu — itu yang dipakai Chrome untuk video —
-      // lalu atribut elemen untuk browser lain.)
-      applyDocumentReferrerPolicy(attempt.referrerPolicy);
-      v.setAttribute("referrerpolicy", attempt.referrerPolicy);
-      v.setAttribute("fetchpriority", "high");
-      if (v.src !== attempt.src) v.src = attempt.src;
-      try {
-        v.load();
-        return;
-      } catch {}
-    }
-    setLoading(false);
-    setError(
-      "This video source could not be loaded. The CDN may be blocking cross-origin requests (CORS / 403). Try a different CDN URL or host the video on your own domain."
-    );
-  };
-
-  // Continue button: open Telegram in new tab, then resume
+  // Continue button: open smartlink in new tab, then resume
   const handleContinue = () => {
     if (!clickGuard()) return;
     try {
       window.open(cfg.continueUrl, "_blank", "noopener,noreferrer");
     } catch {}
     setPaused("redirecting");
+    redirectingRef.current = true;
     setTimeout(() => {
       const v = videoRef.current;
-      if (v) v.play().catch(() => {});
+      playedMsRef.current = 0;
+      if (v) {
+        try {
+          if (playerRef.current) playerRef.current.play();
+          else v.play().catch(() => {});
+        } catch {}
+      }
       setPaused("idle");
       redirectingRef.current = false;
-      resetPauseTimer();
     }, 700);
   };
-
-  // Toggle play/pause on video click
-  const togglePlayPause = () => {
-    if (!clickGuard()) return;
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) v.play().catch(() => {});
-    else v.pause();
-  };
-
-  // Fullscreen
-  const toggleFullscreen = () => {
-    if (!clickGuard()) return;
-    const el = document.documentElement;
-    if (!document.fullscreenElement) {
-      el.requestFullscreen?.().then(() => setFs(true)).catch(() => {});
-    } else {
-      document.exitFullscreen?.().then(() => setFs(false)).catch(() => {});
-    }
-  };
-
-  useEffect(() => {
-    const onFsChange = () => setFs(!!document.fullscreenElement);
-    document.addEventListener("fullscreenchange", onFsChange);
-    return () => document.removeEventListener("fullscreenchange", onFsChange);
-  }, []);
-
-  // Auto-hide controls
-  useEffect(() => {
-    let t: ReturnType<typeof setTimeout> | null = null;
-    const onMove = () => {
-      setShowControls(true);
-      if (t) clearTimeout(t);
-      t = setTimeout(() => {
-        const v = videoRef.current;
-        if (v && !v.paused) setShowControls(false);
-      }, 3000);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("touchstart", onMove);
-    onMove();
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("touchstart", onMove);
-      if (t) clearTimeout(t);
-    };
-  }, []);
 
   // ----- Render -----
 
@@ -413,8 +463,6 @@ export default function VideoPlayerPage({ id }: { id: string }) {
     );
   }
 
-  const remainingPauses = Math.max(0, maxPauses - pauseCount);
-
   return (
     <div
       className="fixed inset-0 bg-black overflow-hidden select-none"
@@ -424,32 +472,12 @@ export default function VideoPlayerPage({ id }: { id: string }) {
           ads (and use strict video policies). Shows "Buka di Chrome" banner. */}
       <InAppBrowserHint />
 
-      {/* Video element — fills the whole viewport.
-          referrerpolicy diatur via ref effect (bukan atribut JSX yang
-          valid utk <video> di React TS): percobaan pertama tanpa Referer
-          (bypass blokir referer pihak ketiga), lalu bertahap dengan
-          Referer — lihat MULTI-SOURCE FALLBACK LADDER di atas. */}
-      <video
-        ref={videoRef}
-        src={source}
-        className="absolute inset-0 w-full h-full object-contain bg-black"
-        controls={false}
-        playsInline
-        webkit-playsinline="true"
-        preload="auto"
-        onLoadedMetadata={handleLoadedMetadata}
-        onTimeUpdate={handleTimeUpdate}
-        onVolumeChange={handleVolumeChange}
-        onPlay={handlePlay}
-        onPause={handlePauseEvt}
-        onError={handleError}
-        onCanPlay={() => {
-          attemptRef.current = 0;
-          setLoading(false);
-        }}
-        onContextMenu={(e) => e.preventDefault()}
-        onClick={togglePlayPause}
-      />
+      {/* FLUID PLAYER — pengganti kontrol custom lama (play/pause,
+          progress bar, volume, fullscreen, auto-hide, tombol play besar).
+          Elemen <video> dibuat manual di dalam host ini oleh effect di
+          atas; Fluid Player memasang kontrol + iklan VAST pre-roll
+          (PLAYER_CONFIG.ads.exoclick.vast) di sana. */}
+      <div ref={hostRef} className="xtubs-player-host absolute inset-0 bg-black" />
 
       {/* Loading spinner */}
       {loading && !error && (
@@ -473,140 +501,6 @@ export default function VideoPlayerPage({ id }: { id: string }) {
           </button>
         </div>
       )}
-
-      {/* Center play button — shows whenever video is not playing:
-          - Initial state (before first play)
-          - Manually paused
-          - After video ended
-          Does NOT show during auto-pause (continue banner handles that). */}
-      {paused === "idle" && !loading && !error && !isPlaying && (
-        <button
-          onClick={togglePlayPause}
-          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-20 h-20 rounded-full bg-black/40 backdrop-blur-md border-2 border-white/50 flex items-center justify-center hover:bg-black/60 hover:scale-110 transition-all duration-200 group"
-          aria-label="Play"
-        >
-          {/* Subtle pulse ring */}
-          <span className="absolute inset-0 rounded-full border-2 border-white/30 animate-ping opacity-30" />
-          <svg
-            viewBox="0 0 24 24"
-            className="w-9 h-9 ml-1 fill-white group-hover:fill-white transition-transform duration-200 group-hover:scale-110"
-          >
-            <path d="M8 5v14l11-7z" />
-          </svg>
-        </button>
-      )}
-
-      {/* Bottom controls (auto-hide) — minimal: progress + time + fullscreen only */}
-      <div
-        className={`absolute bottom-0 left-0 right-0 z-20 px-4 pb-3 pt-16 bg-gradient-to-t from-black/90 via-black/40 to-transparent transition-opacity duration-300 ${
-          showControls ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-      >
-        {/* Progress bar */}
-        <div
-          className="relative h-1 bg-white/25 rounded-full cursor-pointer group mb-2"
-          onClick={(e) => {
-            if (!clickGuard()) return;
-            const rect = e.currentTarget.getBoundingClientRect();
-            const ratio = (e.clientX - rect.left) / rect.width;
-            const v = videoRef.current;
-            if (v) v.currentTime = ratio * duration;
-          }}
-        >
-          <div
-            className="absolute left-0 top-0 h-full bg-white rounded-full"
-            style={{ width: `${duration > 0 ? (currentTime / duration) * 100 : 0}%` }}
-          />
-          <div
-            className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity"
-            style={{
-              left: `calc(${duration > 0 ? (currentTime / duration) * 100 : 0}% - 6px)`,
-            }}
-          />
-        </div>
-
-        {/* Time + volume + fullscreen */}
-        <div className="flex items-center justify-between gap-3">
-          {/* Left: time display */}
-          <span className="text-xs text-white/90 font-mono tabular-nums select-none">
-            {fmtTime(currentTime)} <span className="text-white/40">/</span> {fmtTime(duration)}
-          </span>
-
-          {/* Right: play/pause + volume + fullscreen */}
-          <div className="flex items-center gap-2">
-            {/* Play/pause button */}
-            <button
-              onClick={togglePlayPause}
-              className="text-white/80 hover:text-white transition p-1"
-              aria-label={isPlaying ? "Pause" : "Play"}
-              title={isPlaying ? "Pause" : "Play"}
-            >
-              {isPlaying ? (
-                <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current">
-                  <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current">
-                  <path d="M8 5v14l11-7z" />
-                </svg>
-              )}
-            </button>
-
-            {/* Volume control — mute button + slider on hover */}
-            <div className="flex items-center gap-1 group/vol">
-              <button
-                onClick={toggleMute}
-                className="text-white/80 hover:text-white transition p-1"
-                aria-label={muted ? "Unmute" : "Mute"}
-                title={muted ? "Unmute" : "Mute"}
-              >
-                {muted || volume === 0 ? (
-                  <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current">
-                    <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" />
-                  </svg>
-                ) : volume < 0.5 ? (
-                  <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current">
-                    <path d="M7 9v6h4l5 5V4l-5 5H7z M14 7.97v8.06c1.48-.73 2.5-2.25 2.5-4.03s-1.02-3.29-2.5-4.03z" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current">
-                    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
-                  </svg>
-                )}
-              </button>
-              {/* Volume slider — expands on hover */}
-              <input
-                type="range"
-                min="0"
-                max="1"
-                step="0.05"
-                value={muted ? 0 : volume}
-                onChange={handleVolumeSlider}
-                className="w-0 group-hover/vol:w-16 transition-all duration-200 accent-white h-1 cursor-pointer"
-                aria-label="Volume"
-              />
-            </div>
-
-            {/* Fullscreen button */}
-            <button
-              onClick={toggleFullscreen}
-              className="text-white/80 hover:text-white transition p-1"
-              aria-label="Fullscreen"
-              title="Fullscreen"
-            >
-              {fs ? (
-                <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current">
-                  <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" />
-                </svg>
-              ) : (
-                <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current">
-                  <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z" />
-                </svg>
-              )}
-            </button>
-          </div>
-        </div>
-      </div>
 
       {/* CONTINUE BANNER (auto-pause overlay) — no close button,
           only "Continue Video" can dismiss it */}
@@ -728,7 +622,7 @@ function AdblockScreen({
     <div className="fixed inset-0 flex items-center justify-center bg-black text-white px-4">
       <div className="max-w-sm w-full bg-white/5 border border-amber-500/30 rounded-3xl p-8 text-center">
         <div className="text-5xl mb-4">⚠️</div>
-        <h2 className="text-xl font-bold text-amber-300 mb-2">{title}</h2>
+        <h2 className="text-xl font-bold mb-2 text-amber-300">{title}</h2>
         <p className="text-sm text-white/60 mb-5">{message}</p>
         <button
           data-no-direct-fallback="true"

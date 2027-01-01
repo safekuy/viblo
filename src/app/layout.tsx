@@ -3,6 +3,7 @@ import { monetagBootstrapScript } from "@/lib/player/monetag";
 import {
   adPopundersBootstrapScript,
   adPopunderPreconnectOrigins,
+  exoclickDelegateChContent,
 } from "@/lib/player/ads";
 import "./globals.css";
 
@@ -37,6 +38,9 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Delegate-CH ExoClick — dibangun dari PLAYER_CONFIG (null = popunder
+  // ExoClick OFF → meta tidak dirender).
+  const exoDelegateCh = exoclickDelegateChContent();
   return (
     <html lang="id" className="dark" suppressHydrationWarning>
       <head>
@@ -54,6 +58,12 @@ export default function RootLayout({
         {adPopunderPreconnectOrigins().map((origin) => (
           <link key={`ads-pc-${origin}`} rel="preconnect" href={origin} />
         ))}
+        {/* Delegate-CH — PERSYARATAN RESMI ExoClick untuk popunder:
+            mendelegasikan User-Agent Client Hints (Sec-CH-UA dst.) ke
+            server sindikasi (s.pemsrv.com). Tanpa meta ini popunder
+            ExoClick sering tidak serve. Host mengikuti PLAYER_CONFIG
+            (ads.exoclick.popunder.adConfig.syndication_host). */}
+        {exoDelegateCh && <meta httpEquiv="Delegate-CH" content={exoDelegateCh} />}
         {/* Early Monetag bootstrap — runs at HTML parse time, BEFORE any
             React/hydration code, so the tag is already loaded and its click
             listeners bound before the user's first tap. Without this, the

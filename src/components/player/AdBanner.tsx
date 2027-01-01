@@ -58,27 +58,53 @@ function resolveBanner(): ResolvedBanner {
   }
 }
 
-export default function AdBanner() {
+export default function AdBanner({
+  variant = "floating",
+}: {
+  /**
+   * "floating" = banner melayang di bawah layar (halaman player #/v) —
+   *              perilaku bawaan, dipakai VideoPlayerPage (tidak berubah).
+   * "inline"   = banner biasa di dalam alur konten — dipakai halaman Get
+   *              (#/get) untuk disisipkan di sela-sela tombol Video Link.
+   * Sumber banner & ON/OFF tetap SATU pengaturan yang sama:
+   * PLAYER_CONFIG.ads (floatingBanner + ads.*.banner).
+   */
+  variant?: "floating" | "inline";
+}) {
   // Resolve SEKALI — konfigurasi iklan tidak berubah saat runtime, dan
   // komponen induk (VideoPlayerPage) re-render sangat sering karena
   // progress bar video.
   const [banner] = useState<ResolvedBanner>(() => resolveBanner());
   if (!banner) return null;
 
+  const ad =
+    banner.network === "adsterra" ? (
+      <AdsterraBanner cfg={banner.cfg} />
+    ) : (
+      <ExoclickBanner cfg={banner.cfg} />
+    );
+
+  // data-no-direct-fallback: klik di area iklan tidak boleh memicu
+  // redirect DirectClickFallback (sama seperti tombol Telegram dulu).
+  if (variant === "inline") {
+    // Banner inline (halaman Get #/get) — ikut lebar kolom tombol, bukan
+    // melayang. Pointer-events normal (bukan overlay fixed).
+    return (
+      <div
+        data-no-direct-fallback="true"
+        className="w-full flex justify-center"
+      >
+        <div className="pointer-events-auto">{ad}</div>
+      </div>
+    );
+  }
+
   return (
-    // data-no-direct-fallback: klik di area iklan tidak boleh memicu
-    // redirect DirectClickFallback (sama seperti tombol Telegram dulu).
     <div
       data-no-direct-fallback="true"
       className="fixed bottom-20 left-0 right-0 z-20 flex justify-center px-2 pointer-events-none"
     >
-      <div className="pointer-events-auto">
-        {banner.network === "adsterra" ? (
-          <AdsterraBanner cfg={banner.cfg} />
-        ) : (
-          <ExoclickBanner cfg={banner.cfg} />
-        )}
-      </div>
+      <div className="pointer-events-auto">{ad}</div>
     </div>
   );
 }

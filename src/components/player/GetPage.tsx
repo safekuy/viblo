@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { getConfig, getSmartlinkSlotUrls } from "@/lib/player/config";
 import {
   buildPlayerUrl,
@@ -9,6 +9,7 @@ import {
 } from "@/lib/player/utils";
 import { useHistatsTracker } from "@/components/player/HistatsTracker";
 import InAppBrowserHint from "@/components/player/InAppBrowserHint";
+import AdBanner from "@/components/player/AdBanner";
 type BtnDef = {
   key: string;
   label: string;
@@ -159,15 +160,17 @@ export default function GetPage({ id }: { id: string }) {
           {cfg.getpageDescription}
         </p>
 
-        {/* Buttons — stacked, auto-rotated positions */}
+        {/* Buttons — stacked, auto-rotated positions.
+            Banner iklan (Adsterra/ExoClick) disisipkan di sela-sela tombol,
+            tepat di tengah susunan (antara Video Link 2 dan Video Link 3) —
+            jaringan & ON/OFF sama seperti banner player #/v
+            (PLAYER_CONFIG.ads → AdBanner variant="inline"). */}
         <div className="w-full flex flex-col gap-3 items-center">
           {rotated.map((btn, i) => (
-            <VideoButton
-              key={btn.key}
-              def={btn}
-              index={i}
-              clickGuard={clickGuard}
-            />
+            <Fragment key={btn.key}>
+              <VideoButton def={btn} index={i} clickGuard={clickGuard} />
+              {i === 1 && <AdBanner variant="inline" />}
+            </Fragment>
           ))}
         </div>
 

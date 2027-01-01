@@ -10,6 +10,8 @@
 //  - smartlink    → dipakai di tombol "Video Link" halaman Get (#/get);
 //                   slot 1 = ExoClick, slot 2 = Adsterra. Kalau OFF,
 //                   tombol kembali memakai smartlink1/smartlink2 lama.
+//  - vast         → iklan video pre-roll di player #/v, diputar oleh
+//                   Fluid Player (exoclick.vast.tag = URL tag VAST)
 // =====================================================================
 export type AdsConfig = {
   /** Halaman (hash route) tempat popunder ExoClick/Adsterra aktif. */
@@ -59,6 +61,12 @@ export type AdsConfig = {
     smartlink: {
       enabled: boolean;
       url: string;
+    };
+    /** Iklan VAST (video pre-roll) di halaman player #/v — Fluid Player. */
+    vast: {
+      enabled: boolean;
+      /** URL tag VAST resmi ExoClick (vast.php?idz=...). */
+      tag: string;
     };
   };
 
@@ -271,7 +279,8 @@ export const PLAYER_CONFIG: PlayerConfig = {
         providerSrc: "https://a.magsrv.com/ad-provider.js",
         zoneId: "6044296",
       },
-      // Popunder ExoClick (script resmi; adConfig persis dari ExoClick)
+      // Popunder ExoClick (script resmi; adConfig PERSIS snippet asli
+      // dari dashboard ExoClick — jangan diubah kecuali zone diganti)
       popunder: {
         enabled: true,
         adConfig: {
@@ -283,10 +292,14 @@ export const PLAYER_CONFIG: PlayerConfig = {
           chrome_enabled: true,
           new_tab: true,
           frequency_period: 60,
-          frequency_count: 1,
-          trigger_method: 3,
+          frequency_count: 2,
+          // trigger_method 1 = fire di klik/tap di MANA SAJA. Wajib 1
+          // (bukan 3/"link saja" dari dashboard) karena halaman player
+          // #/v tidak punya elemen <a> sama sekali — dengan 3, popunder
+          // tidak pernah bisa fire di #/v.
+          trigger_method: 1,
           trigger_class: "",
-          trigger_delay: 0,
+          trigger_delay: 300,
           capping_enabled: true,
           tcf_enabled: true,
           agego_cross_site_enabled: true,
@@ -297,6 +310,12 @@ export const PLAYER_CONFIG: PlayerConfig = {
       smartlink: {
         enabled: true,
         url: "https://s.pemsrv.com/v1/link.php?cat=&idzone=6044312&type=8",
+      },
+      // Iklan VAST (video pre-roll) di player #/v — diputar oleh Fluid
+      // Player (lihat VideoPlayerPage.tsx). Tag VAST resmi ExoClick.
+      vast: {
+        enabled: true,
+        tag: "https://s.magsrv.com/v1/vast.php?idz=6044284",
       },
     },
 
